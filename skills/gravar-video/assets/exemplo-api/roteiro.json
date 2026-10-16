@@ -1,0 +1,49 @@
+{
+  "titulo": "Reserva de sala pela API",
+  "cenas": [
+    {
+      "id": "abertura",
+      "fala": "Este vídeo mostra, pela API e em ambiente local, a reserva de uma sala de reunião. No topo ficam as seis etapas do cenário: login, lista de salas, reserva, tentativa no mesmo horário, a confirmação no worker e a consulta final."
+    },
+    {
+      "id": "login-req",
+      "fala": "Primeira etapa, o login. À esquerda está a requisição: um POST com o e-mail da pessoa de teste. A senha aparece mascarada, ela nunca vai para a tela."
+    },
+    {
+      "id": "login-res",
+      "fala": "Enviando. A resposta veio com status duzentos, e o token também chega mascarado. Ele fica guardado para as próximas chamadas."
+    },
+    {
+      "id": "salas",
+      "fala": "Agora a lista de salas. O cabeçalho Authorization carrega o token do login, e a resposta traz as duas salas disponíveis."
+    },
+    {
+      "id": "reserva-req",
+      "fala": "Terceira etapa, a reserva. O corpo pede a Sala Azul, no dia vinte, às duas da tarde, por uma hora."
+    },
+    {
+      "id": "reserva-res",
+      "fala": "Status duzentos e dois: a reserva foi aceita e a confirmação ficou para o worker. Ela nasce pendente."
+    },
+    {
+      "id": "conflito",
+      "fala": "Agora uma segunda reserva da mesma sala, no mesmo horário. O esperado está na faixa de cima: recusa com quatrocentos e nove. A resposta confirma, com o código horário ocupado."
+    },
+    {
+      "id": "worker",
+      "fala": "Para ver a confirmação, coletamos o log do worker filtrado por essa reserva. A tarefa foi recebida, o convite foi enviado aos participantes, e a tarefa terminou marcando a reserva como confirmada."
+    },
+    {
+      "id": "consulta",
+      "fala": "Por fim, a consulta da reserva pela API confirma o status CONFIRMADA."
+    },
+    {
+      "id": "fechamento",
+      "fala": "Resultado: as seis etapas responderam o que era esperado. O registro de cada chamada fica no arquivo de trocas da gravação."
+    }
+  ],
+  "pronuncia": {
+    "API": "A P I",
+    "Authorization": "Autorizêichon"
+  }
+}

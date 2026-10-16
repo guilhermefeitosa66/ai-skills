@@ -1,0 +1,49 @@
+{
+  "titulo": "Reserva de sala: do login à confirmação",
+  "descricao": "A pessoa entra, escolhe a sala, reserva o horário e o worker confirma; uma segunda reserva no mesmo horário é recusada.",
+  "ambiente": "local",
+  "variaveis": { "BASE": "{{ALVO}}" },
+  "segredos": ["SENHA", "TOKEN"],
+  "fontes_log": {
+    "worker": { "arquivo": "{{ALVO_LOG}}", "descricao": "log do worker de reservas" }
+  },
+  "etapas": [
+    {
+      "id": "login", "rotulo": "Login",
+      "request": { "method": "POST", "url": "{{BASE}}/api/login", "body": { "email": "pessoa.teste@example.com", "password": "{{SENHA}}" } },
+      "capturar": { "TOKEN": "body.token" },
+      "esperado": { "status": 200 }
+    },
+    {
+      "id": "salas", "rotulo": "Listar salas",
+      "request": { "method": "GET", "url": "{{BASE}}/api/salas", "headers": { "Authorization": "Bearer {{TOKEN}}" } },
+      "esperado": { "status": 200, "campos": { "body.total": 2 } }
+    },
+    {
+      "id": "reserva", "rotulo": "Reservar",
+      "request": {
+        "method": "POST", "url": "{{BASE}}/api/reservas",
+        "headers": { "Authorization": "Bearer {{TOKEN}}" },
+        "body": { "sala": "sala-azul", "inicio": "2026-10-20T14:00:00-03:00", "duracao_min": 60, "participantes": ["ana@example.com", "bruno@example.com"] }
+      },
+      "capturar": { "RESERVA": "body.id" },
+      "esperado": { "status": 202, "campos": { "body.status": "PENDENTE" } }
+    },
+    {
+      "id": "conflito", "rotulo": "Mesmo horário",
+      "nota": "Esperado: a segunda reserva da mesma sala no mesmo horário é recusada com 409.",
+      "request": { "method": "POST", "url": "{{BASE}}/api/reservas", "headers": { "Authorization": "Bearer {{TOKEN}}" }, "body": { "sala": "sala-azul", "inicio": "2026-10-20T14:00:00-03:00", "duracao_min": 30 } },
+      "esperado": { "status": 409, "campos": { "body.code": "horario_ocupado" } }
+    },
+    {
+      "id": "worker", "rotulo": "Worker confirma", "tipo": "log", "fonte": "worker",
+      "filtro": "{{RESERVA}}", "esperar": { "regex": "concluída", "timeout_s": 20 }, "destacar": "concluída|convite",
+      "esperado": { "contem": "CONFIRMADA" }
+    },
+    {
+      "id": "consulta", "rotulo": "Consultar reserva",
+      "request": { "method": "GET", "url": "{{BASE}}/api/reservas/{{RESERVA}}", "headers": { "Authorization": "Bearer {{TOKEN}}" } },
+      "esperado": { "status": 200, "campos": { "body.status": "CONFIRMADA" } }
+    }
+  ]
+}

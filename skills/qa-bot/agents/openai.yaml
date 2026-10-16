@@ -1,0 +1,4 @@
+interface:
+  display_name: "QA BOT"
+  short_description: "QA com provas reais, bugs claros e retestes rastreáveis"
+  default_prompt: "Use $qa-bot com a pasta do projeto e o link do pull request para conduzir o QA da mudança, da documentação às evidências, bugs e retestes."
