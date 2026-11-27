@@ -5,6 +5,8 @@ Depende de ferramentas externas do hospedeiro, como `export_pdf.py` depende de u
 `ffmpeg`/`ffprobe` para medir e montar, e um motor de voz para falar. Nada é instalado no projeto;
 faltando o binário, o comando recusa dizendo o que falta.
 
+  termos    levanta os termos que a voz pt-BR pode errar (sigla, inglês, nome) e o estado de cada um;
+            o `narrar` recusa enquanto houver termo pendente.
   narrar    gera a fala de cada cena do roteiro e mede a duração de cada uma.
   marco     registra, com o relógio do host, o início/fim da gravação e o começo de cada cena.
   aguardar  dorme o que falta da fala da cena, para a ação ocorrer enquanto a voz explica.
@@ -59,8 +61,8 @@ def dados_do_usuario():
 
 
 # Roda num ambiente efêmero do uv (kokoro-onnx já traz o espeak-ng): lê as cenas do stdin e grava um
-# wav por cena. "pf_dora" usa a voz pura; "pf_dora+if_sara:0.5" mistura o timbre das duas (peso da
-# segunda depois do ":"), que é como se obtém um timbre que nenhuma voz pronta tem.
+# wav por cena. "pf_dora" usa a voz pura (padrão: a única pt-BR que soa brasileira); "pf_dora+if_sara:0.5"
+# mistura o timbre das duas (peso da segunda depois do ":"), mas a voz italiana puxa o sotaque para Portugal.
 KOKORO_SCRIPT = """
 import json, sys, soundfile as sf
 from kokoro_onnx import Kokoro
@@ -135,6 +137,9 @@ def ler_roteiro(caminho):
         raise ValueError("roteiro precisa ser um objeto JSON com 'cenas'")
     if roteiro.get("pronuncia") is not None and not isinstance(roteiro["pronuncia"], dict):
         raise ValueError("'pronuncia' precisa ser um objeto {escrito: dito}")
+    termos_ok = roteiro.get("termos_ok")
+    if termos_ok is not None and (not isinstance(termos_ok, list) or not all(isinstance(t, str) for t in termos_ok)):
+        raise ValueError("'termos_ok' precisa ser uma lista de termos em texto")
     cenas = roteiro.get("cenas")
     if not isinstance(cenas, list) or not cenas:
         raise ValueError("roteiro precisa de 'cenas' com ao menos uma cena")
@@ -190,10 +195,166 @@ def ler_marcos(log, uma_gravacao=False):
 
 
 def falado(texto, pronuncia):
-    # A pronúncia só muda o que a voz lê; a legenda mostra o texto original.
-    for escrito, dito in (pronuncia or {}).items():
-        texto = texto.replace(escrito, dito)
+    # A pronúncia só muda o que a voz lê; a legenda mostra o texto original. Palavra inteira, a chave mais
+    # longa primeiro ("SLAP Mobile" antes de "SLAP"), para uma troca não comer a outra.
+    for escrito in sorted(pronuncia or {}, key=len, reverse=True):
+        texto = re.sub(rf"(?<!\w){re.escape(escrito)}(?!\w)", lambda _m, d=pronuncia[escrito]: d, texto)
     return texto
+
+
+# ---------------------------------------------------------------- termos (levantar antes de narrar)
+# A voz pt-BR lê tudo como português. Antes de narrar, cada termo que ela pode errar (sigla, palavra em
+# inglês, nome de produto) é levantado e decidido: vai em "pronuncia" com a grafia que faz a voz pt-BR
+# soar certo (inglês inclusive: "Wi-Fi": "uai-fai") ou em "termos_ok" quando ela já fala bem. Nunca se
+# troca de voz no meio do vídeo, e voz multilíngue não serve: troca de idioma no meio da frase.
+DIC_PT = "/usr/share/dict/brazilian"
+DIC_PT_EXTRA = "/usr/share/dict/portuguese"  # pt-PT, depois do inglês: cobre lacunas do pt-BR ("vontade")
+DIC_EN = "/usr/share/dict/american-english"
+PALAVRA = re.compile(r"[^\W_]+(?:['’-][^\W_]+)*")
+ACENTO_PT = set("áàâãéêíóôõúüç")
+CLITICOS = {"o", "a", "os", "as", "lo", "la", "los", "las", "no", "na", "nos", "nas", "se", "me", "te",
+            "lhe", "lhes", "vos"}
+PREFIXOS = ("re", "des", "pré", "pre", "auto", "sub", "super", "multi", "inter", "anti", "semi", "micro")
+
+
+def _dicionario(caminho, so_minusculas=False):
+    """Palavras do dicionário em minúsculas. so_minusculas: só as entradas comuns, sem nome próprio."""
+    try:
+        with open(caminho, encoding="utf-8", errors="ignore") as f:
+            linhas = [linha.strip() for linha in f if linha.strip() and "'" not in linha]
+    except OSError:
+        return None
+    return {p.lower() for p in linhas if not so_minusculas or p.islower()}
+
+
+def _flexoes(p):
+    """Formas de base prováveis de uma palavra flexionada que o dicionário não traz."""
+    yield p
+    for fim, troca in (("ões", "ão"), ("ães", "ão"), ("ais", "al"), ("éis", "el"), ("eis", "el"), ("óis", "ol"),
+                       ("is", "il"), ("ns", "m"), ("es", ""), ("s", ""), ("mente", ""), ("zinho", ""),
+                       ("zinha", ""), ("inho", "o"), ("inha", "a")):
+        if p.endswith(fim) and len(p) - len(fim) >= 3:
+            yield p[: -len(fim)] + troca
+    for pre in PREFIXOS:
+        if p.startswith(pre) and len(p) - len(pre) >= 4:
+            yield p[len(pre):]
+
+
+def _e_portugues(p, pt):
+    """p em minúsculas. Hífen: verbo com pronome ("registrá-lo") ou composto ("guarda-chuva")."""
+    partes = re.split(r"[-'’]", p)
+    if len(partes) > 1:
+        base = [x for x in partes if x not in CLITICOS] or partes
+        verbo = base[-1]
+        if verbo[-1:] in "áéêíô" and len(base) < len(partes):  # registrá-lo, fazê-lo
+            base[-1] = verbo[:-1] + {"á": "a", "é": "e", "ê": "e", "í": "i", "ô": "o"}[verbo[-1]] + "r"
+        return all(_e_portugues(x, pt) for x in base)
+    return any(f in pt for f in _flexoes(p))
+
+
+def classificar_termo(palavra, inicio_de_frase, pt, en, pt_extra=None):
+    """Devolve o idioma provável (en, sigla, nome próprio, desconhecido) ou None para português comum."""
+    letras = re.sub(r"[^\w]|_", "", palavra)
+    if letras.isdigit():
+        return None  # número a voz lê; por extenso quando tropeçar
+    baixa = palavra.lower()
+    if any(ch.isdigit() for ch in letras):
+        return "sigla" if letras.upper() == letras else "desconhecido"
+    if len(letras) == 1:
+        return None if baixa in "aeoàé" else "sigla"  # letra solta se soletra
+    if letras.isupper():
+        # palavra portuguesa em caixa alta ("CONFIRMADA", um status na tela) não é sigla
+        return None if len(letras) >= 4 and pt is not None and _e_portugues(baixa, pt) else "sigla"
+    if re.search(r"[a-zà-ÿ][A-Z]", palavra):
+        return "en" if en and baixa in en else "nome próprio"
+    no_pt = pt is not None and _e_portugues(baixa, pt)
+    if re.search(r"[kwy]", baixa):
+        if en and baixa in en:
+            return "en"
+        if palavra[0].isupper() and not inicio_de_frase:
+            return "nome próprio"
+        return "en" if no_pt else "desconhecido"
+    if pt is None:
+        return None  # sem dicionário pt-BR, só as heurísticas de forma valem
+    if no_pt or ACENTO_PT & set(baixa):
+        return None
+    if en and all(x in en for x in re.split(r"[-'’]", baixa)):
+        return "en"
+    if pt_extra and _e_portugues(baixa, pt_extra):
+        return None
+    if palavra[0].isupper() and not inicio_de_frase:
+        return "nome próprio"
+    return "desconhecido"
+
+
+def _cobertos(fala, pronuncia):
+    """Trechos da fala que o falado()/trocar() substitui (mesma regra: palavra inteira, com maiúsculas)."""
+    trechos = []
+    for escrito in pronuncia or {}:
+        trechos += [m.span() for m in re.finditer(rf"(?<!\w){re.escape(escrito)}(?!\w)", fala)]
+    return trechos
+
+
+def levantar_termos(roteiro):
+    """Lista os termos que a voz pt-BR pode errar, com idioma provável, cenas e estado."""
+    avisos = []
+    pt, en = _dicionario(DIC_PT), _dicionario(DIC_EN, so_minusculas=True)
+    pt_extra = _dicionario(DIC_PT_EXTRA) if pt is not None else None
+    if pt is None:
+        avisos.append(f"{DIC_PT} não existe (pacote wbrazilian): sem ele, só siglas, CamelCase, k/w/y e dígitos")
+    if en is None:
+        avisos.append(f"{DIC_EN} não existe (pacote wamerican): palavra fora do pt-BR fica como 'desconhecido'")
+    pronuncia = roteiro.get("pronuncia") or {}
+    aceitos = {t.casefold() for t in roteiro.get("termos_ok") or []}
+    termos = {}
+    for cena in roteiro["cenas"]:
+        fala = cena["fala"]
+        cobertos = _cobertos(fala, pronuncia)
+        for m in PALAVRA.finditer(fala):
+            antes = fala[: m.start()].rstrip()
+            inicio = not antes or antes[-1] in ".!?…:;\"“("
+            idioma = classificar_termo(m.group(), inicio, pt, en, pt_extra)
+            if idioma is None:
+                continue
+            if any(a <= m.start() and m.end() <= b for a, b in cobertos):
+                estado = "pronuncia"
+            elif m.group().casefold() in aceitos:
+                estado = "termos_ok"
+            else:
+                estado = "pendente"
+            t = termos.setdefault(m.group(), {"termo": m.group(), "idioma": idioma, "cenas": [], "estado": estado})
+            if cena["id"] not in t["cenas"]:
+                t["cenas"].append(cena["id"])
+            if estado == "pendente":
+                t["estado"] = "pendente"  # basta uma ocorrência sem grafia
+    ordem = {"pendente": 0, "pronuncia": 1, "termos_ok": 2}
+    lista = sorted(termos.values(), key=lambda t: (ordem[t["estado"]], t["idioma"], t["termo"].casefold()))
+    return lista, avisos
+
+
+def problema_da_voz(voz):
+    """Motivo para recusar a voz, ou None. Multilíngue e mistura entre idiomas derivam o sotaque."""
+    if "multilingual" in voz.lower():
+        return (f"a voz {voz} é multilíngue: ela troca de idioma no meio da frase (\"Errou?\" vira \"Errol\"). "
+                "Use uma voz pt-BR pura (pt-BR-FranciscaNeural ou pt-BR-AntonioNeural) e faça os termos em "
+                "inglês soarem inglês pelo 'pronuncia'")
+    componentes = [p.partition(":")[0].strip() for p in voz.split("+")]
+    if len(componentes) > 1 and len({c[:1] for c in componentes}) > 1:
+        return (f"a voz {voz} mistura vozes Kokoro de idiomas diferentes (a 1ª letra do nome é o idioma): o "
+                "sotaque deriva (pf_dora+if_sara soa português de Portugal). Use pf_dora pura, ou misture só "
+                "vozes p*")
+    return None
+
+
+def termos(args):
+    lista, avisos = levantar_termos(ler_roteiro(args.roteiro))
+    pendentes = [t["termo"] for t in lista if t["estado"] == "pendente"]
+    resultado = {"termos": lista, "pendentes": pendentes, "avisos": avisos}
+    if pendentes:
+        resultado["proximo"] = ("para cada pendente: a voz pt-BR já fala bem -> 'termos_ok'; não fala (sigla, inglês "
+                                "que deve soar inglês) -> 'pronuncia' com a grafia que a voz pt-BR lê certo "
+                                "(\"Wi-Fi\": \"uai-fai\"); na dúvida, scripts/testar_pronuncia.py")
+    return resultado
 
 
 def narrar(args):
@@ -201,6 +362,23 @@ def narrar(args):
     if not 0.4 <= args.ritmo <= 3.0:
         raise ValueError("--ritmo fora de 0.4 a 3.0")
     roteiro = ler_roteiro(args.roteiro)
+    if args.motor == "kokoro":
+        motivo = problema_da_voz(args.voz)
+        if motivo:
+            raise ValueError(f"narrar recusado: {motivo}")
+    lista, avisos = levantar_termos(roteiro)
+    pendentes = [t for t in lista if t["estado"] == "pendente"]
+    for aviso in avisos:
+        print(f"aviso: {aviso}", file=sys.stderr)
+    if pendentes and not args.aceitar_pendentes:
+        raise ValueError("narrar recusado: termos sem decisão de pronúncia (a voz pt-BR pode errá-los ou trocar de "
+                         "idioma): " + "; ".join(f"{t['termo']} ({t['idioma']}, {', '.join(t['cenas'])})"
+                                                 for t in pendentes)
+                         + ". Rode `termos --roteiro ...`, decida cada um em 'pronuncia' ou 'termos_ok' e narre de "
+                         "novo (ou --aceitar-pendentes para narrar assim mesmo)")
+    if pendentes:
+        print(f"aviso: narrando com termo(s) pendente(s): {', '.join(t['termo'] for t in pendentes)}",
+              file=sys.stderr)
     destino = Path(args.saida)
     destino.mkdir(parents=True, exist_ok=True)
     textos = [(c["id"], falado(c["fala"], roteiro.get("pronuncia")).strip()) for c in roteiro["cenas"]]
@@ -590,17 +768,22 @@ def conferir(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="subcomando", required=True)
+    t = sub.add_parser("termos", help="levanta os termos que a voz pt-BR pode errar, antes de narrar")
+    t.add_argument("--roteiro", required=True, help="roteiro.json com as cenas, 'pronuncia' e 'termos_ok'")
     n = sub.add_parser("narrar", help="gera a fala de cada cena e duracoes.json")
     n.add_argument("--roteiro", required=True, help="roteiro.json com as cenas e as falas")
     n.add_argument("--saida", required=True, help="pasta das falas (insumo, fora da entrega)")
     n.add_argument("--motor", choices=["kokoro", "piper", "comando"], default="kokoro")
-    n.add_argument("--voz", default="pf_dora+if_sara:0.5",
-                   help="voz do kokoro; VOZ+OUTRA:peso mistura o timbre das duas (padrão: feminina)")
+    n.add_argument("--voz", default="pf_dora",
+                   help="voz do kokoro; VOZ+OUTRA:peso mistura o timbre das duas (padrão: pf_dora pura, pt-BR; "
+                        "misturar com voz de outro idioma puxa o sotaque para Portugal)")
     n.add_argument("--idioma", default="pt-br", help="idioma da fala no kokoro")
     n.add_argument("--modelos", help="pasta dos modelos do kokoro (padrão: QA_BOT_VOZES ou XDG)")
     n.add_argument("--modelo", help="arquivo .onnx da voz do piper")
     n.add_argument("--comando", help="sintetizador do hospedeiro; recebe o texto no stdin e grava {wav}")
-    n.add_argument("--ritmo", type=float, default=1.0, help="maior = mais devagar (1.0 = normal)")
+    n.add_argument("--aceitar-pendentes", action="store_true",
+                   help="narra mesmo com termo pendente no levantamento (com aviso)")
+    n.add_argument("--ritmo", type=float, default=1.12, help="maior = mais devagar (padrão 1.12, medido com a pf_dora)")
     m = sub.add_parser("marco", help="registra um marco com o relógio do host")
     m.add_argument("--log", required=True)
     m.add_argument("--tipo", required=True, choices=sorted(TIPOS))
@@ -636,7 +819,7 @@ def main(argv=None):
     c.add_argument("--quadros", type=int, default=6,
                    help="quadros espaçados, quando o vídeo não tem faixa de legenda")
     args = parser.parse_args(argv)
-    comandos = {"narrar": narrar, "marco": marco, "aguardar": aguardar, "montar": montar,
+    comandos = {"termos": termos, "narrar": narrar, "marco": marco, "aguardar": aguardar, "montar": montar,
                 "conferir": conferir}
     try:
         resultado = comandos[args.subcomando](args)

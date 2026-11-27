@@ -53,11 +53,12 @@ an () { python3 $SK/scripts/android.py "$@"; }
 | Script | Para quê |
 |---|---|
 | `scripts/preparar.sh` | conferir e instalar dependências; `pasta <work>` instala o `playwright-core` da gravação |
-| `scripts/qa_video.py` | `narrar` (voz offline), `marco`, `aguardar`, `montar`, `conferir` |
+| `scripts/qa_video.py` | `termos` (levanta os termos e o idioma de cada um), `narrar` (voz offline), `marco`, `aguardar`, `montar`, `conferir` |
 | `scripts/chrome-limpo.sh` | `subir`/`descer`: Xephyr próprio + Chrome descartável por CDP |
 | `scripts/tela-limpa.js` | trava "nada na frente" antes e depois da tomada |
 | `scripts/demo-lib.js` | cenas no ritmo das falas, com cursor real (`clicar`, `digitar`, `apontar`) |
 | `scripts/palco-api/` | `servidor.js` (executa as etapas, mascara segredos, lê logs), `pagina/` e `api-lib.js` (tomada) |
+| `scripts/testar_pronuncia.py` | grafias candidatas numa frase curta: fonemas da Kokoro, áudio por variante, transcrição e calibração (`uv run`) |
 | `scripts/emulador-limpo.sh`, `scripts/android.py` | emulador sem janela e comandos do app |
 | `assets/exemplo-api/` | cenário de API completo para copiar: alvo de brinquedo, `cenario.json`, `roteiro.json`, `demo.js` |
 
@@ -157,12 +158,32 @@ massa ausente, dev sem a mudança), pare e conte ao usuário antes de gravar.
 - **Esperas reais** (worker, fila, confirmação de pagamento, e-mail): entram no `preparo` da cena
   seguinte ou no `esperar` da etapa de log, e a fala diz quanto tempo passou.
 
+Entre escrever o roteiro e narrar, **levante os termos**: a voz é pt-BR e lê tudo como português.
+No máximo há termos em inglês, que podem soar em inglês; o resto é pt-BR, e a narração inteira fica
+numa voz só.
+
 ```bash
+qv termos --roteiro $G/work/video/roteiro.json    # termo, idioma provável, cenas, estado
 qv narrar --roteiro $G/work/video/roteiro.json --saida $G/work/video/narracao   # Kokoro, offline
 ```
 
-Confira a fala por transcrição (`faster_whisper` `medium`) antes de gravar. O termo que a voz erra se
-reescreve ou vai em `pronuncia`; a tabela medida está em [narracao.md](references/narracao.md).
+1. `termos` lista o que a voz pode errar: siglas, palavras com k/w/y, CamelCase, palavra com dígito,
+   palavra do dicionário inglês que não é do pt-BR e palavra fora do dicionário pt-BR, com o idioma
+   provável (`en`, `sigla`, `nome próprio`, `desconhecido`) e o estado (`pronuncia`, `termos_ok`,
+   `pendente`).
+2. Decida cada pendente: a voz pt-BR já fala bem → `"termos_ok"`; não fala → `"pronuncia"` com a grafia
+   que a voz pt-BR lê certo, inclusive para soar inglês (`"Wi-Fi": "uai-fai"`). Na dúvida,
+   `scripts/testar_pronuncia.py`. Nunca troque de voz no meio do vídeo.
+3. `narrar` recusa enquanto houver pendente (`--aceitar-pendentes` passa, com aviso) e recusa mistura
+   Kokoro com voz de outro idioma.
+4. Narre e confira pela transcrição (abaixo).
+
+Voz padrão: `pf_dora` pura, ritmo 1.12 (a mistura com voz de outro idioma soa português de Portugal).
+Confira a fala por transcrição (`faster_whisper` `medium`) antes de gravar. A transcrição **erra siglas
+mesmo quando a voz acerta** (ouve "swap" para SUAP): palavra suspeita se testa em frase curta com
+`scripts/testar_pronuncia.py`, que mostra os fonemas da Kokoro (a prova objetiva) e gera um áudio por
+grafia. O termo que a voz erra se reescreve ou vai em `pronuncia`; o método e a tabela medida estão em
+[narracao.md](references/narracao.md).
 
 ### 5. Gravar (uma tomada contínua)
 

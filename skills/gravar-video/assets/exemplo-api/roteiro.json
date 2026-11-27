@@ -42,6 +42,7 @@
       "fala": "Resultado: as seis etapas responderam o que era esperado. O registro de cada chamada fica no arquivo de trocas da gravação."
     }
   ],
+  "termos_ok": ["login", "token", "worker", "POST"],
   "pronuncia": {
     "API": "A P I",
     "Authorization": "Autorizêichon"
